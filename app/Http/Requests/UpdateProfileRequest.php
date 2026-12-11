@@ -69,12 +69,16 @@ class UpdateProfileRequest extends FormRequest
             'linkedin_url' => [
                 'nullable',
                 'url',
+                'max:255',
             ],
 
             'remarks' => [
                 'nullable',
                 'string',
             ],
+
+            'photo' => ['sometimes', 'nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048',
+                'dimensions:max_width=4096,max_height=4096'],
 
         ];
     }

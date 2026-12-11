@@ -4,6 +4,7 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Http\Request;
 
 use App\Http\Controllers\Api\AuthController;
+use App\Http\Controllers\Api\AttendeeAccountController;
 use App\Http\Controllers\Api\ConferenceController;
 use App\Http\Controllers\Api\Admin\ConferenceController as AdminConferenceController;
 use App\Http\Controllers\Api\EmailVerificationController;
@@ -83,7 +84,10 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/logout', [AuthController::class, 'logout']);
 
     Route::get('/me', [AuthController::class, 'me']);
+    Route::delete('/me', [AttendeeAccountController::class, 'destroy'])->middleware('role:User');
     Route::put('/profile', [AuthController::class, 'updateProfile']);
+    Route::get('/profile/photo', [AttendeeAccountController::class, 'photo'])
+        ->middleware('role:User')->name('profile.photo');
     Route::put('/change-password', [AuthController::class, 'changePassword']);
     Route::post('/email/verification-notification', function (Request $request) {
 

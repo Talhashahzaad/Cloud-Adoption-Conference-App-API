@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import time
 import xml.etree.ElementTree as ET
+from urllib.parse import urlsplit
 import zipfile
 from io import BytesIO
 
@@ -31,7 +32,7 @@ def environment(folder, database):
                 LOG_CHANNEL='null', BCRYPT_ROUNDS='4', APP_MAINTENANCE_DRIVER='file')
 
 
-def execute_http(folder, manual=False, registration=False):
+def execute_http(folder, manual=False, registration=False, verification=False):
     with socket.socket() as probe:
         probe.bind((HOST, PORT))
     database = folder / 'baseline.sqlite'
@@ -85,10 +86,12 @@ def execute_http(folder, manual=False, registration=False):
             if isinstance(parsed.get('data'), dict) and 'token' in parsed['data']:
                 safe['data'] = {'token': '[redacted]', 'role': parsed['data']['user']['role']['name']}
             if isinstance(parsed.get('data'), list):
-                safe['data'] = [{'ticket_reference': t['ticket_reference'], 'status': t['status']} for t in parsed['data']]
+                safe['data'] = [{key: row[key] for key in ('ticket_reference', 'status', 'approval_status', 'registration_id')
+                                 if key in row} for row in parsed['data']]
         else:
             safe = {'bytes': len(content), 'content_disposition': response.getheader('Content-Disposition')}
-        print(method, path, response.status, json.dumps(safe), flush=True)
+        display_path = '/email/verify/[redacted]' if path.startswith('/email/verify/') else path
+        print(method, display_path, response.status, json.dumps(safe), flush=True)
         assert response.status == expected, f'Expected {expected}, got {response.status}'
         return parsed, response
 
@@ -108,7 +111,7 @@ def execute_http(folder, manual=False, registration=False):
             value, _ = request('POST', '/login', 200, payload={'email': f'{role}@example.test', 'password': PASSWORD})
             tokens[role] = value['data']['token']
         admin = tokens['admin']
-        if registration:
+        if registration or verification:
             def state():
                 return json.loads(subprocess.check_output([PHP, ROUTER, 'inspect-registration'], env=env, text=True))
 
@@ -171,6 +174,90 @@ def execute_http(folder, manual=False, registration=False):
             ]
             print(f'{count} API-02 HTTP checks passed; registration and ticket state: '
                   f'{json.dumps(final["registrations"] + final["tickets"])}')
+            if verification:
+                initial_count = count
+                fixture = json.loads(subprocess.check_output([PHP, ROUTER, 'verification-fixture'], env=env, text=True))
+
+                def path(url):
+                    decoded = urlsplit(url)
+                    assert (decoded.scheme, decoded.hostname, decoded.port) == ('http', HOST, PORT)
+                    assert decoded.path.startswith('/api/email/verify/')
+                    return decoded.path.removeprefix('/api') + '?' + decoded.query
+
+                signed = path(fixture['url'])
+                request('GET', signed.split('?')[0], 403)
+                request('GET', path(fixture['expired']), 403)
+                request('GET', signed + '&tampered=yes', 403)
+                request('POST', '/email/verification-notification', 401)
+                request('POST', '/email/verification-notification', 200, fixture['token'])
+                generic, _ = request('POST', '/resend-verification', 200, payload={'email': payload['email']})
+                unknown, _ = request('POST', '/resend-verification', 200, payload={'email': 'unknown@example.test'})
+                assert generic == unknown
+                assert state() == final
+                html, response = request('GET', signed, 200)
+                assert 'text/html' in response.getheader('Content-Type', '')
+                assert b'Email Verified Successfully' in html
+                verified = state()
+                before_user = next(user for user in final['users'] if user['email'] == payload['email'])
+                after_user = next(user for user in verified['users'] if user['id'] == before_user['id'])
+                assert after_user['email_verified_at'] and after_user == dict(before_user, email_verified_at=after_user['email_verified_at'])
+                assert verified['tickets'] == final['tickets'] and verified['registrations'] == final['registrations']
+                html, _ = request('GET', signed, 200)
+                assert b'Email Already Verified' in html and state() == verified
+                print(f'{count - initial_count} API-03 HTTP checks passed; verified timestamp set, registration remains pending')
+
+                initial_count = count
+                fields = {field: payload[field] for field in ('name', 'phone', 'company_name', 'designation', 'city', 'state')}
+                attendee_token = fixture['token']
+                value, _ = request('PUT', '/profile', 200, attendee_token, payload=dict(
+                    fields, area_of_interest=None, linkedin_url=None, remarks=None, email='ignored@example.test',
+                ))
+                assert value['data']['email'] == payload['email']
+                assert all(value['data'][field] == '' for field in ('area_of_interest', 'linkedin_url', 'remarks'))
+                linkedin = 'https://www.linkedin.com/in/fixture'
+                value, _ = request('PUT', '/profile', 200, attendee_token, payload=dict(fields, linkedin_url=linkedin))
+                assert value['data']['linkedin_url'] == linkedin
+                watchlist, _ = request('GET', '/admin/registrations?status=pending', 200, admin)
+                entry = next(item for item in watchlist['data'] if item['ticket_reference'] == payload['ticket_reference'])
+                registration_id = entry['id']
+                request('PATCH', f'/admin/registrations/{registration_id}/approval', 200, admin,
+                        payload={'approval_status': 'approved'})
+                value, _ = request('GET', '/my-conference/attendees', 200, attendee_token)
+                assert value['data'][0]['user']['linkedin_url'] == linkedin
+                value, _ = request('GET', f'/my-conference/attendees/{registration_id}', 200, attendee_token)
+                assert value['data']['user']['linkedin_url'] == linkedin
+                value, _ = request('POST', '/admin/admins', 201, tokens['super-admin'], payload=dict(
+                    fields, area_of_interest='Fixture', email='new-admin@example.test',
+                    password=PASSWORD, password_confirmation=PASSWORD,
+                ))
+                assert value['data']['role']['name'] == 'Admin'
+                assert value['data']['linkedin_url'] == value['data']['remarks'] == ''
+                print(f'{count - initial_count} targeted UAT HTTP checks passed')
+
+                initial_count = count
+                photo = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jhFUAAAAASUVORK5CYII=')
+                value, _ = request('POST', '/profile', 200, attendee_token,
+                                   form=dict(fields, _method='PUT', photo=('photo.png', photo)))
+                assert value['data']['photo_url'] == f'http://{HOST}:{PORT}/api/profile/photo'
+                image, response = request('GET', '/profile/photo', 200, attendee_token)
+                assert image == photo and response.getheader('Content-Type') == 'image/png'
+                assert 'no-store' in response.getheader('Cache-Control')
+                request('GET', '/profile/photo', 404, tokens['user'])
+                request('DELETE', '/me', 403, admin, payload={'current_password': PASSWORD})
+                before_delete = state()
+                request('DELETE', '/me', 422, attendee_token, payload={'current_password': 'incorrect'})
+                assert state() == before_delete
+                value, _ = request('DELETE', '/me', 200, attendee_token, payload={'current_password': PASSWORD})
+                assert value == {'success': True, 'message': 'Account deleted successfully.'}
+                request('GET', '/profile/photo', 401, attendee_token)
+                request('POST', '/login', 401, payload={'email': payload['email'], 'password': PASSWORD})
+                deleted = state()
+                assert all(user['email'] != payload['email'] for user in deleted['users'])
+                assert all(row['ticket_reference'] != payload['ticket_reference'] for row in deleted['registrations'])
+                ticket = next(row for row in deleted['tickets'] if row['ticket_reference'] == payload['ticket_reference'])
+                assert ticket['status'] == 'used' and ticket['used_by_user_id'] is None
+                assert not (folder / 'storage' / 'app' / 'private' / 'profile-photos' / f'{after_user["id"]}.image').exists()
+                print(f'{count - initial_count} photo and account deletion HTTP checks passed')
             return
         request('GET', '/admin/tickets/template', 401)
         request('GET', '/admin/tickets/template', 403, tokens['user'])
@@ -216,7 +303,7 @@ def execute_http(folder, manual=False, registration=False):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('suite', choices=['phpunit', 'http', 'http-registration', 'serve'])
+    parser.add_argument('suite', choices=['phpunit', 'http', 'http-registration', 'http-verification', 'serve'])
     mode = parser.parse_args().suite
     with tempfile.TemporaryDirectory(prefix='conference-api01-') as temp:
         folder = Path(temp)
@@ -226,7 +313,8 @@ def main():
             subprocess.run([PHP, 'vendor/bin/phpunit', '--no-configuration', '--do-not-cache-result', 'tests'],
                            env=environment(folder, ':memory:'), check=True)
         else:
-            execute_http(folder, manual=mode == 'serve', registration=mode == 'http-registration')
+            execute_http(folder, manual=mode == 'serve', registration=mode == 'http-registration',
+                         verification=mode == 'http-verification')
 
 
 if __name__ == '__main__':

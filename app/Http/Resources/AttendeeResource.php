@@ -41,6 +41,8 @@ class AttendeeResource extends JsonResource
 
                 'state' => $this->user?->state,
 
+                'linkedin_url' => $this->user?->linkedin_url,
+
             ],
 
             'conference' => [

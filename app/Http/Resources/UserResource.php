@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources;
 
+use App\Services\ProfilePhoto;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -37,6 +38,9 @@ class UserResource extends JsonResource
             'linkedin_url' => $this->linkedin_url,
 
             'remarks' => $this->remarks,
+
+            'photo_url' => $this->when($this->role?->name === 'User', fn () =>
+                app(ProfilePhoto::class)->exists($this->id) ? route('profile.photo') : null),
 
             'status' => $this->status,
 

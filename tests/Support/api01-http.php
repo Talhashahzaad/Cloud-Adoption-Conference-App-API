@@ -43,6 +43,19 @@ if (($argv[1] ?? '') === 'inspect-registration') {
     ], JSON_THROW_ON_ERROR);
     return;
 }
+if (($argv[1] ?? '') === 'verification-fixture') {
+    $user = App\Models\User::where('email', 'api02-attendee@example.test')->sole();
+    $url = (new Illuminate\Auth\Notifications\VerifyEmail())->toMail($user)->viewData['url'];
+    echo json_encode([
+        'url' => $url,
+        'expired' => Illuminate\Support\Facades\URL::temporarySignedRoute(
+            'verification.verify', now()->subMinute(),
+            ['id' => $user->id, 'hash' => sha1($user->getEmailForVerification())],
+        ),
+        'token' => $user->createToken('verification-fixture')->plainTextToken,
+    ], JSON_THROW_ON_ERROR);
+    return;
+}
 if (($argv[1] ?? '') !== 'setup') {
     throw new RuntimeException('Expected setup or inspect.');
 }

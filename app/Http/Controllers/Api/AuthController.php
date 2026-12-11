@@ -8,6 +8,7 @@ use App\Http\Requests\ChangePasswordRequest;
 use App\Models\Registration;
 use App\Models\Role;
 use App\Models\User;
+use App\Services\ProfilePhoto;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
 use App\Http\Requests\LoginRequest;
@@ -144,12 +145,8 @@ class AuthController extends Controller
 
             try {
                 $user->sendEmailVerificationNotification();
-            } catch (\Throwable $e) {
-                \Log::error('Verification email failed', [
-                    'user_id' => $user->id,
-                    'email' => $user->email,
-                    'error' => $e->getMessage(),
-                ]);
+            } catch (\Throwable) {
+                \Log::warning('Verification email delivery failed after registration.');
             }
 
             return response()->json([
@@ -314,12 +311,32 @@ class AuthController extends Controller
         ]);
     }
     public function updateProfile(
-        UpdateProfileRequest $request
+        UpdateProfileRequest $request,
+        ProfilePhoto $photo
     ): JsonResponse {
 
         $user = $request->user();
 
-        $user->update($request->validated());
+        $profile = $request->validated();
+        unset($profile['photo']);
+        foreach (['area_of_interest', 'linkedin_url', 'remarks'] as $field) {
+            if (array_key_exists($field, $profile) && $profile[$field] === null) {
+                $profile[$field] = '';
+            }
+        }
+
+        if ($file = $request->file('photo')) {
+            abort_unless($user->role?->name === 'User', 403);
+
+            DB::transaction(function () use ($user, $profile, $photo, $file) {
+                $attendee = User::query()->lockForUpdate()->findOrFail($user->id);
+                abort_unless($attendee->role?->name === 'User', 403);
+                $attendee->update($profile);
+                $photo->replace($attendee->id, $file->get());
+            });
+        } else {
+            $user->update($profile);
+        }
 
         return response()->json([
             'success' => true,

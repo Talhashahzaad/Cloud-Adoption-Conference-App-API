@@ -87,9 +87,9 @@ class AdminUserController extends Controller
 
                 'area_of_interest' => $request->area_of_interest,
 
-                'linkedin_url' => $request->linkedin_url,
+                'linkedin_url' => $request->linkedin_url ?? '',
 
-                'remarks' => $request->remarks,
+                'remarks' => $request->remarks ?? '',
 
                 'email' => $request->email,
 

@@ -8,6 +8,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\View\View;
 
@@ -77,10 +78,11 @@ class EmailVerificationController extends Controller
             'email' => ['required', 'email'],
         ]);
 
-        $email = Str::lower(trim($request->email));
+        $email = trim($request->email);
+        $normalized = Str::lower($email);
 
         // Per-address limit on top of the per-IP route throttle.
-        $key = 'resend-verification:' . sha1($email);
+        $key = 'resend-verification:' . sha1($normalized);
         if (RateLimiter::tooManyAttempts($key, 3)) {
             return response()->json([
                 'success' => false,
@@ -91,9 +93,18 @@ class EmailVerificationController extends Controller
         RateLimiter::hit($key, 600); // 3 per 10 minutes per address
 
         $user = User::where('email', $email)->first();
+        if (! $user) {
+            // Existing case-sensitive databases can contain more than one casing of an address.
+            $matches = User::whereRaw('LOWER(email) = ?', [$normalized])->limit(2)->get();
+            $user = $matches->count() === 1 ? $matches->first() : null;
+        }
 
         if ($user && !$user->hasVerifiedEmail()) {
-            $user->sendEmailVerificationNotification();
+            try {
+                $user->sendEmailVerificationNotification();
+            } catch (\Throwable) {
+                Log::warning('Verification email delivery failed during public resend.');
+            }
         }
 
         return response()->json([
