@@ -31,7 +31,7 @@ def environment(folder, database):
                 LOG_CHANNEL='null', BCRYPT_ROUNDS='4', APP_MAINTENANCE_DRIVER='file')
 
 
-def execute_http(folder, manual=False):
+def execute_http(folder, manual=False, registration=False):
     with socket.socket() as probe:
         probe.bind((HOST, PORT))
     database = folder / 'baseline.sqlite'
@@ -108,6 +108,70 @@ def execute_http(folder, manual=False):
             value, _ = request('POST', '/login', 200, payload={'email': f'{role}@example.test', 'password': PASSWORD})
             tokens[role] = value['data']['token']
         admin = tokens['admin']
+        if registration:
+            def state():
+                return json.loads(subprocess.check_output([PHP, ROUTER, 'inspect-registration'], env=env, text=True))
+
+            request('POST', '/admin/tickets/import', 200, admin, form={
+                'conference_id': 1, 'file': ('registration.xlsx', (folder / 'registration.xlsx').read_bytes()),
+            })
+            payload = dict(ticket_reference='000042', name='Fixture Attendee', phone='1234567890',
+                           company_name='Fixture Company', designation='Fixture', city='Fixture City',
+                           state='Fixture State', area_of_interest='Fixture Interest',
+                           linkedin_url='https://example.test/profile', remarks='Fixture',
+                           email='api02-attendee@example.test', password=PASSWORD,
+                           password_confirmation=PASSWORD, conference_id=2)
+            before = state()
+            value, _ = request('POST', '/register', 422, payload={})
+            assert set(value['errors']) == {'ticket_reference', 'name', 'phone', 'company_name',
+                                            'designation', 'city', 'state', 'email', 'password'}
+            assert state() == before
+            value, _ = request('POST', '/register', 422, payload=dict(payload, ticket_reference='UNKNOWN'))
+            assert value == {'success': False, 'message': 'Invalid ticket reference.'}
+            assert state() == before
+            optional = dict(payload, ticket_reference='API02-OPTIONAL', email='api02-optional@example.test')
+            for field in ('area_of_interest', 'linkedin_url', 'remarks'):
+                optional.pop(field)
+            value, _ = request('POST', '/register', 422, payload=dict(payload, linkedin_url='https://example.test/' + 'x' * 255))
+            assert set(value['errors']) == {'linkedin_url'}
+            assert state() == before
+            value, _ = request('POST', '/register', 201, payload=payload)
+            assert value == {'success': True, 'message': 'Registration successful. Please verify your email. '
+                                               'After verification your account will be reviewed by the administrator.'}
+            persisted = state()
+            new_user = persisted['users'][-1]
+            assert len(persisted['users']) == len(before['users']) + 1
+            assert new_user['email'] == payload['email'] and new_user['status'] == 'pending'
+            assert new_user['email_verified_at'] is None
+            assert persisted['registrations'] == [{'user_id': new_user['id'], 'conference_id': 1,
+                                                   'ticket_reference': '000042', 'approval_status': 'pending'}]
+            assert persisted['tickets'] == [
+                {'conference_id': 1, 'ticket_reference': '000042', 'status': 'used', 'used_by_user_id': new_user['id']},
+                {'conference_id': 1, 'ticket_reference': 'API02-OPTIONAL', 'status': 'unused', 'used_by_user_id': None},
+            ]
+            value, _ = request('POST', '/register', 422, payload=dict(payload, email='unused@example.test'))
+            assert value == {'success': False, 'message': 'This ticket has already been used.'}
+            assert state() == persisted
+            value, _ = request('POST', '/register', 201, payload=optional)
+            assert value == {'success': True, 'message': 'Registration successful. Please verify your email. '
+                                               'After verification your account will be reviewed by the administrator.'}
+            final = state()
+            optional_user = final['users'][-1]
+            assert optional_user['email'] == optional['email'] and optional_user['status'] == 'pending'
+            assert optional_user['email_verified_at'] is None
+            assert all(optional_user[field] == '' for field in ('area_of_interest', 'linkedin_url', 'remarks'))
+            assert final['users'][:-1] == persisted['users']
+            assert final['registrations'] == persisted['registrations'] + [
+                {'user_id': optional_user['id'], 'conference_id': 1, 'ticket_reference': 'API02-OPTIONAL',
+                 'approval_status': 'pending'}]
+            assert final['tickets'] == [
+                persisted['tickets'][0],
+                {'conference_id': 1, 'ticket_reference': 'API02-OPTIONAL', 'status': 'used',
+                 'used_by_user_id': optional_user['id']},
+            ]
+            print(f'{count} API-02 HTTP checks passed; registration and ticket state: '
+                  f'{json.dumps(final["registrations"] + final["tickets"])}')
+            return
         request('GET', '/admin/tickets/template', 401)
         request('GET', '/admin/tickets/template', 403, tokens['user'])
         request('GET', '/admin/admins', 403, admin)
@@ -152,7 +216,7 @@ def execute_http(folder, manual=False):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('suite', choices=['phpunit', 'http', 'serve'])
+    parser.add_argument('suite', choices=['phpunit', 'http', 'http-registration', 'serve'])
     mode = parser.parse_args().suite
     with tempfile.TemporaryDirectory(prefix='conference-api01-') as temp:
         folder = Path(temp)
@@ -162,7 +226,7 @@ def main():
             subprocess.run([PHP, 'vendor/bin/phpunit', '--no-configuration', '--do-not-cache-result', 'tests'],
                            env=environment(folder, ':memory:'), check=True)
         else:
-            execute_http(folder, manual=mode == 'serve')
+            execute_http(folder, manual=mode == 'serve', registration=mode == 'http-registration')
 
 
 if __name__ == '__main__':

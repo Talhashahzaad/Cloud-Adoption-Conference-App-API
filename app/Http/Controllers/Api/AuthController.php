@@ -60,8 +60,8 @@ class AuthController extends Controller
         $today = now()->toDateString();
 
         if (
-            $today < $conference->active_start_date ||
-            $today > $conference->active_end_date
+            $today < $conference->active_start_date->toDateString() ||
+            $today > $conference->active_end_date->toDateString()
         ) {
             return response()->json([
                 'success' => false,
@@ -115,9 +115,9 @@ class AuthController extends Controller
                 'designation' => $request->designation,
                 'city' => $request->city,
                 'state' => $request->state,
-                'area_of_interest' => $request->area_of_interest,
-                'linkedin_url' => $request->linkedin_url,
-                'remarks' => $request->remarks,
+                'area_of_interest' => $request->area_of_interest ?? '',
+                'linkedin_url' => $request->linkedin_url ?? '',
+                'remarks' => $request->remarks ?? '',
                 'email' => $request->email,
                 'password' => $request->password,
                 'status' => 'pending',

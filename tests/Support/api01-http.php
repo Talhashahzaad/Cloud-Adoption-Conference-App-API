@@ -31,6 +31,18 @@ if (($argv[1] ?? '') === 'inspect') {
     ])->toArray(), JSON_THROW_ON_ERROR);
     return;
 }
+if (($argv[1] ?? '') === 'inspect-registration') {
+    echo json_encode([
+        'users' => App\Models\User::query()->orderBy('id')->get([
+            'id', 'email', 'status', 'email_verified_at', 'area_of_interest', 'linkedin_url', 'remarks',
+        ]),
+        'registrations' => App\Models\Registration::query()->orderBy('id')
+            ->get(['user_id', 'conference_id', 'ticket_reference', 'approval_status']),
+        'tickets' => App\Models\Ticket::query()->orderBy('id')
+            ->get(['conference_id', 'ticket_reference', 'status', 'used_by_user_id']),
+    ], JSON_THROW_ON_ERROR);
+    return;
+}
 if (($argv[1] ?? '') !== 'setup') {
     throw new RuntimeException('Expected setup or inspect.');
 }
@@ -42,6 +54,10 @@ $first = Api01::conference();
 $second = Api01::conference('api01-second');
 $files = [
     'valid' => [['API01-VALID', 'Fixture Attendee', 'ATTENDEE@Example.Test', 'UAT']],
+    'registration' => [
+        ['000042', 'Fixture Attendee', 'api02-attendee@example.test', 'Eventbrite'],
+        ['API02-OPTIONAL', 'Optional Fixture', 'api02-optional@example.test', 'Eventbrite'],
+    ],
     'blank-email' => [['API01-BLANK', 'Blank Email', '', 'UAT']],
     'missing-reference' => [['', 'Missing Reference', 'fixture@example.test', 'UAT']],
     'wrong-headings' => [['API01-NOTIMPORTED', 'Wrong Headings']],

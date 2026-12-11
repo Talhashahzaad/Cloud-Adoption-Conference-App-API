@@ -65,7 +65,8 @@ class RegisterRequest extends FormRequest
 
             'linkedin_url' => [
                 'nullable',
-                'url'
+                'url',
+                'max:255',
             ],
 
             'remarks' => [
@@ -76,6 +77,7 @@ class RegisterRequest extends FormRequest
             'email' => [
                 'required',
                 'email',
+                'max:255',
                 'unique:users,email'
             ],
 
