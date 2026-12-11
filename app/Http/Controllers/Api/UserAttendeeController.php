@@ -5,8 +5,10 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\AttendeeResource;
 use App\Models\Registration;
+use App\Services\ProfilePhoto;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 
 class UserAttendeeController extends Controller
 {
@@ -35,6 +37,7 @@ class UserAttendeeController extends Controller
             'user',
             'conference',
         ])
+            ->whereHas('user')
             ->where('conference_id', $conference->id)
             ->where('approval_status', 'approved');
 
@@ -68,41 +71,48 @@ class UserAttendeeController extends Controller
         Request $request,
         Registration $registration
     ): JsonResponse {
-        $user = $request->user();
+        $this->authorizeConferenceAttendee($request, $registration);
 
-        $myRegistration = $user->registrations()
-            ->where('approval_status', 'approved')
-            ->first();
-
-        if (!$myRegistration) {
-            return response()->json([
-                'success' => false,
-                'message' => 'No approved conference registration found.',
-            ], 404);
-        }
-
-        if ($registration->conference_id !== $myRegistration->conference_id) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Attendee not found.',
-            ], 404);
-        }
-
-        if ($registration->approval_status !== 'approved') {
-            return response()->json([
-                'success' => false,
-                'message' => 'Attendee not found.',
-            ], 404);
-        }
-
-        $registration->load([
-            'user',
-            'conference',
-        ]);
+        $registration->load('conference');
 
         return response()->json([
             'success' => true,
             'data' => new AttendeeResource($registration),
         ]);
+    }
+
+    public function photo(Request $request, Registration $registration, ProfilePhoto $photo): Response
+    {
+        // Staff attendee detail access is role based, across conferences.
+        if (! in_array($request->user()->role?->name, ['Admin', 'Super Admin'], true)) {
+            $this->authorizeConferenceAttendee($request, $registration);
+        }
+
+        $attendee = $registration->user;
+        abort_if($attendee === null, 404);
+
+        return $photo->response($photo->read($attendee->id));
+    }
+
+    private function authorizeConferenceAttendee(Request $request, Registration $registration): void
+    {
+        $myRegistration = $request->user()->registrations()
+            ->where('approval_status', 'approved')
+            ->first();
+
+        if (!$myRegistration) {
+            abort(response()->json([
+                'success' => false,
+                'message' => 'No approved conference registration found.',
+            ], 404));
+        }
+
+        if ($registration->conference_id !== $myRegistration->conference_id
+            || $registration->approval_status !== 'approved' || $registration->user === null) {
+            abort(response()->json([
+                'success' => false,
+                'message' => 'Attendee not found.',
+            ], 404));
+        }
     }
 }

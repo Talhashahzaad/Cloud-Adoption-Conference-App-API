@@ -21,16 +21,7 @@ final class AttendeeAccountController extends Controller
     public function photo(Request $request, ProfilePhoto $photo): Response
     {
         $contents = $photo->read($request->user()->id);
-        abort_if($contents === null, 404);
-
-        $mime = @getimagesizefromstring($contents)['mime'] ?? null;
-        abort_unless(in_array($mime, ProfilePhoto::TYPES, true), 404);
-
-        return response($contents, 200, [
-            'Content-Type' => $mime,
-            'Cache-Control' => 'private, no-store',
-            'X-Content-Type-Options' => 'nosniff',
-        ]);
+        return $photo->response($contents);
     }
 
     public function destroy(Request $request, ProfilePhoto $photo): JsonResponse
@@ -54,11 +45,17 @@ final class AttendeeAccountController extends Controller
 
                 $contents = $photo->read($userId);
                 $user->tokens()->delete();
+                if ($user->getRememberToken() !== null) {
+                    $user->setRememberToken(null);
+                    $user->save();
+                }
                 DB::table(config('auth.passwords.users.table'))->where('email', $user->email)->delete();
                 DB::table(config('session.table', 'sessions'))->where('user_id', $userId)->delete();
+                $user->deviceTokens()->delete();
+                $user->bookmarks()->delete();
+                DB::table('bookmarks')->whereIn('registration_id', $user->registrations()->select('id'))->delete();
 
-                // Foreign keys cascade registrations, bookmarks and device tokens,
-                // and null ticket user references without changing ticket status.
+                // Keep registrations and ticket usage linked to the soft-deleted attendee.
                 if (! $user->delete()) {
                     throw new RuntimeException('Unable to delete attendee account.');
                 }

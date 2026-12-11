@@ -254,7 +254,7 @@ class AdminUserController extends Controller
 
             }
 
-            $admin->delete();
+            $admin->forceDelete();
 
             DB::commit();
 

@@ -177,6 +177,9 @@ Route::middleware('auth:sanctum')->group(function () {
         [UserAttendeeController::class, 'show']
     )->name('my-conference.attendees.show');
 
+    Route::get('/attendees/{registration}/photo', [UserAttendeeController::class, 'photo'])
+        ->middleware('role:User,Admin,Super Admin')->name('attendee.photo');
+
 });
 
 

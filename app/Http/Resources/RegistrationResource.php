@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources;
 
+use App\Services\ProfilePhoto;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -17,6 +18,7 @@ class RegistrationResource extends JsonResource
                 'id' => $this->user?->id,
                 'name' => $this->user?->name,
                 'email' => $this->user?->email,
+                'photo_url' => app(ProfilePhoto::class)->attendeeUrl($this->resource),
             ],
 
             'conference' => [

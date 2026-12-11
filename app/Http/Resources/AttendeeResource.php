@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources;
 
+use App\Services\ProfilePhoto;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -42,6 +43,7 @@ class AttendeeResource extends JsonResource
                 'state' => $this->user?->state,
 
                 'linkedin_url' => $this->user?->linkedin_url,
+                'photo_url' => app(ProfilePhoto::class)->attendeeUrl($this->resource),
 
             ],
 

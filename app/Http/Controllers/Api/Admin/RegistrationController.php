@@ -67,6 +67,7 @@ class RegistrationController extends Controller
         Registration $registration
     ): JsonResponse {
         DB::transaction(function () use ($request, $registration) {
+            $attendee = $registration->user()->lockForUpdate()->firstOrFail();
 
             $registration->update([
                 'approval_status' => $request->approval_status,
@@ -75,7 +76,7 @@ class RegistrationController extends Controller
                 'approved_at' => now(),
             ]);
 
-            $registration->user()->update([
+            $attendee->update([
                 'status' => $request->approval_status,
             ]);
 

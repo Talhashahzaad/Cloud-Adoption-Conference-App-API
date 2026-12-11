@@ -24,6 +24,7 @@ class AttendeeController extends Controller
             'user',
             'conference',
         ])
+            ->whereHas('user')
             ->where('conference_id', $conference->id)
             ->where('approval_status', 'approved');
 
@@ -66,6 +67,7 @@ class AttendeeController extends Controller
             'user',
             'conference',
         ]);
+        abort_if($registration->user === null, 404, 'Attendee not found.');
 
         return response()->json([
             'success' => true,

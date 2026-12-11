@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Bookmark;
 use App\Models\Registration;
+use App\Services\ProfilePhoto;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -13,19 +14,29 @@ class BookmarkController extends Controller
     /**
      * Bookmarked Attendees
      */
-    public function index(Request $request): JsonResponse
+    public function index(Request $request, ProfilePhoto $photo): JsonResponse
     {
+        $user = $request->user();
+        $conferenceId = $user->registrations()->where('approval_status', 'approved')->first()?->conference_id;
+        $staff = in_array($user->role?->name, ['Admin', 'Super Admin'], true);
         $bookmarks = Bookmark::with([
             'registration.user',
             'registration.conference',
         ])
-            ->where('user_id', $request->user()->id)
+            ->where('user_id', $user->id)
+            ->whereHas('registration.user')
             ->latest()
-            ->get();
+            ->get()
+            ->filter(fn (Bookmark $bookmark) => $bookmark->registration?->user && $bookmark->registration->conference)
+            ->values();
 
         return response()->json([
             'success' => true,
-            'data' => $bookmarks->map(function ($bookmark) {
+            'data' => $bookmarks->map(function ($bookmark) use ($photo, $staff, $conferenceId) {
+                $registration = $bookmark->registration;
+                $canViewPhoto = $staff || ($conferenceId === $registration->conference_id
+                    && $registration->approval_status === 'approved');
+
                 return [
                     'id' => $bookmark->id,
                     'attendee' => [
@@ -39,6 +50,7 @@ class BookmarkController extends Controller
                         'state' => $bookmark->registration->user->state,
                         'area_of_interest' => $bookmark->registration->user->area_of_interest,
                         'linkedin_url' => $bookmark->registration->user->linkedin_url,
+                        'photo_url' => $canViewPhoto ? $photo->attendeeUrl($registration) : null,
                     ],
                     'conference' => [
                         'id' => $bookmark->registration->conference->id,
@@ -87,6 +99,8 @@ class BookmarkController extends Controller
                 'message' => 'Only approved attendees can be bookmarked.',
             ], 422);
         }
+
+        abort_if($registration->user === null, 404, 'Attendee not found.');
 
         $bookmark = Bookmark::firstOrCreate([
             'user_id' => $request->user()->id,

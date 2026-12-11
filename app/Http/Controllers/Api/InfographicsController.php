@@ -49,6 +49,7 @@ class InfographicsController extends Controller
             $conferenceId
         )
             ->where('approval_status', 'approved')
+            ->whereHas('user')
             ->count();
 
         /*
@@ -66,6 +67,7 @@ class InfographicsController extends Controller
                 '=',
                 'users.id'
             )
+            ->whereNull('users.deleted_at')
             ->select(
                 'users.city',
                 DB::raw('COUNT(*) as total')
@@ -96,6 +98,7 @@ class InfographicsController extends Controller
                 '=',
                 'users.id'
             )
+            ->whereNull('users.deleted_at')
             ->select(
                 'users.area_of_interest',
                 DB::raw('COUNT(*) as total')

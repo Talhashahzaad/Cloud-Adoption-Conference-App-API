@@ -16,6 +16,7 @@ class AttendeeExport implements FromQuery, WithHeadings, WithMapping
     public function query(): Builder
     {
         return Registration::query()
+            ->whereHas('user')
             ->with([
                 'user',
                 'conference',

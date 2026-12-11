@@ -243,6 +243,11 @@ def execute_http(folder, manual=False, registration=False, verification=False):
                 assert image == photo and response.getheader('Content-Type') == 'image/png'
                 assert 'no-store' in response.getheader('Cache-Control')
                 request('GET', '/profile/photo', 404, tokens['user'])
+                photo_path = f'/attendees/{registration_id}/photo'
+                request('GET', photo_path, 401)
+                request('GET', photo_path, 404, tokens['user'])
+                image, _ = request('GET', photo_path, 200, admin)
+                assert image == photo
                 request('DELETE', '/me', 403, admin, payload={'current_password': PASSWORD})
                 before_delete = state()
                 request('DELETE', '/me', 422, attendee_token, payload={'current_password': 'incorrect'})
@@ -253,9 +258,11 @@ def execute_http(folder, manual=False, registration=False, verification=False):
                 request('POST', '/login', 401, payload={'email': payload['email'], 'password': PASSWORD})
                 deleted = state()
                 assert all(user['email'] != payload['email'] for user in deleted['users'])
-                assert all(row['ticket_reference'] != payload['ticket_reference'] for row in deleted['registrations'])
+                history = next(row for row in deleted['registrations'] if row['ticket_reference'] == payload['ticket_reference'])
+                assert history['approval_status'] == 'approved' and history['user_id'] == after_user['id']
                 ticket = next(row for row in deleted['tickets'] if row['ticket_reference'] == payload['ticket_reference'])
-                assert ticket['status'] == 'used' and ticket['used_by_user_id'] is None
+                assert ticket['status'] == 'used' and ticket['used_by_user_id'] == after_user['id']
+                request('GET', photo_path, 404, admin)
                 assert not (folder / 'storage' / 'app' / 'private' / 'profile-photos' / f'{after_user["id"]}.image').exists()
                 print(f'{count - initial_count} photo and account deletion HTTP checks passed')
             return

@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use App\Models\Registration;
+use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
 
@@ -22,6 +24,29 @@ final class ProfilePhoto
         }
 
         return $disk->get($this->key($userId)) ?? throw new RuntimeException('Unable to read profile photo.');
+    }
+
+    public function attendeeUrl(Registration $registration): ?string
+    {
+        $userId = $registration->user?->id;
+
+        return $userId !== null && $this->exists($userId)
+            ? route('attendee.photo', ['registration' => $registration->id])
+            : null;
+    }
+
+    public function response(?string $contents): Response
+    {
+        abort_if($contents === null, 404);
+
+        $mime = @getimagesizefromstring($contents)['mime'] ?? null;
+        abort_unless(in_array($mime, self::TYPES, true), 404);
+
+        return response($contents, 200, [
+            'Content-Type' => $mime,
+            'Cache-Control' => 'private, no-store',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
     }
 
     public function replace(int $userId, string $contents): void
