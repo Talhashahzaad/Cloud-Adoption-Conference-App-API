@@ -9,6 +9,7 @@ use App\Imports\TicketsImport;
 use App\Models\Ticket;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Validation\ValidationException;
 use Maatwebsite\Excel\Facades\Excel;
 use App\Exports\TicketTemplateExport;
 use App\Models\Conference;
@@ -59,17 +60,23 @@ class TicketController extends Controller
             $request->conference_id
         );
 
-
-        Excel::import(
-
-            new TicketsImport(
-                $request->conference_id,
-                auth()->id()
-            ),
-
-            $request->file('file')
-
-        );
+        $file = $request->file('file');
+        $isCsv = strtolower($file->getClientOriginalExtension()) === 'csv';
+        $import = new TicketsImport($conference->id, auth()->id(), $isCsv);
+        $readOnly = config('excel.imports.read_only');
+        try {
+            // Load cell formats so a displayed reference such as 000123 keeps its zeroes.
+            config(['excel.imports.read_only' => $isCsv ? $readOnly : false]);
+            Excel::import($import, $file);
+            $import->persist();
+        } catch (ValidationException $exception) {
+            return response()->json([
+                'message' => $exception->getMessage(),
+                'errors' => $exception->errors(),
+            ], 422);
+        } finally {
+            config(['excel.imports.read_only' => $readOnly]);
+        }
 
         return response()->json([
             'success' => true,
