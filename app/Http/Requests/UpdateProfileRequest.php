@@ -2,8 +2,10 @@
 
 namespace App\Http\Requests;
 
+use Closure;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Http\UploadedFile;
 
 class UpdateProfileRequest extends FormRequest
 {
@@ -77,8 +79,36 @@ class UpdateProfileRequest extends FormRequest
                 'string',
             ],
 
-            'photo' => ['sometimes', 'nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048',
-                'dimensions:max_width=4096,max_height=4096'],
+            'photo' => [
+                'bail',
+                'sometimes',
+                'nullable',
+                'file',
+                'max:2048',
+                'image',
+                'mimes:jpg,jpeg,png,webp',
+                'dimensions:max_width=4096,max_height=4096',
+                function (string $attribute, UploadedFile $file, Closure $fail): void {
+                    $contents = $file->get();
+                    $warning = false;
+                    set_error_handler(static function () use (&$warning): bool {
+                        $warning = true;
+
+                        return true;
+                    }, E_WARNING);
+
+                    try {
+                        // Headers may still report valid dimensions for truncated images.
+                        $image = imagecreatefromstring($contents);
+                    } finally {
+                        restore_error_handler();
+                    }
+
+                    if ($image === false || $warning) {
+                        $fail('The photo must be a readable JPEG, PNG, or WebP image.');
+                    }
+                },
+            ],
 
         ];
     }

@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\URL;
 use Laravel\Sanctum\Sanctum;
 use Mockery;
 use Tests\Support\Api01;
@@ -31,6 +32,7 @@ final class AttendeeAccountTest extends TestCase
         $other = Api01::user('User', ['email' => 'other@example.test']);
         $first = UploadedFile::fake()->image('first.png', 8, 8);
         $next = UploadedFile::fake()->image('replacement.jpg', 16, 16);
+        $webp = UploadedFile::fake()->image('replacement.webp', 24, 24);
         $path = '/api/profile/photo';
         $this->getJson($path)->assertUnauthorized();
         $this->post('/api/profile', $this->profile($first), ['Accept' => 'application/json'])->assertUnauthorized();
@@ -47,6 +49,9 @@ final class AttendeeAccountTest extends TestCase
 
         $this->post('/api/profile', $this->profile($next), ['Accept' => 'application/json'])->assertOk();
         $this->assertSame($next->get(), $this->get($path)->assertOk()->assertHeader('Content-Type', 'image/jpeg')->getContent());
+
+        $this->post('/api/profile', $this->profile($webp), ['Accept' => 'application/json'])->assertOk();
+        $this->assertSame($webp->get(), $this->get($path)->assertOk()->assertHeader('Content-Type', 'image/webp')->getContent());
         $this->bearer($other)->getJson($path.'?user_id='.$user->id)->assertNotFound();
         $this->assertFalse(Storage::disk('public')->exists("profile-photos/{$user->id}.image"));
     }
@@ -72,6 +77,25 @@ final class AttendeeAccountTest extends TestCase
             ['Accept' => 'application/json'])->assertForbidden();
         $this->getJson('/api/profile/photo')->assertForbidden();
         $this->assertSame('Synthetic Admin', $staff->fresh()->name);
+    }
+
+    public function test_corrupt_or_oversized_replacement_preserves_the_existing_photo_and_profile(): void
+    {
+        $user = Api01::user('User');
+        $valid = UploadedFile::fake()->image('original.png', 8, 8);
+        $this->bearer($user)->post('/api/profile', $this->profile($valid), ['Accept' => 'application/json'])->assertOk();
+
+        // Keep the PNG signature and IHDR so MIME and dimension checks still pass.
+        $truncated = UploadedFile::fake()->createWithContent('truncated.png', substr($valid->get(), 0, 33));
+        $this->post('/api/profile', array_replace($this->profile($truncated), ['name' => 'Unapplied name']),
+            ['Accept' => 'application/json'])->assertUnprocessable()
+            ->assertJsonPath('errors.photo', ['The photo must be a readable JPEG, PNG, or WebP image.']);
+
+        $oversized = UploadedFile::fake()->image('oversized.png')->size(2049);
+        $this->post('/api/profile', array_replace($this->profile($oversized), ['name' => 'Unapplied name']),
+            ['Accept' => 'application/json'])->assertUnprocessable()->assertJsonValidationErrors('photo');
+        $this->assertSame($valid->get(), $this->get('/api/profile/photo')->assertOk()->getContent());
+        $this->assertSame('Fixture Profile', $user->fresh()->name);
     }
 
     public function test_attendee_photo_urls_and_retrieval_follow_attendee_detail_permissions(): void
@@ -193,6 +217,10 @@ final class AttendeeAccountTest extends TestCase
             'password' => 'Synthetic-New-Password1!', 'password_confirmation' => 'Synthetic-New-Password1!',
         ])->assertUnprocessable()->assertJsonPath('success', false);
         $this->postJson('/api/resend-verification', ['email' => $user->email])->assertOk();
+        $verificationUrl = URL::temporarySignedRoute('verification.verify', now()->addMinutes(5), [
+            'id' => $user->id, 'hash' => sha1($user->getEmailForVerification()),
+        ]);
+        $this->get($verificationUrl)->assertOk()->assertSee('Invalid Verification Link');
         Notification::assertNothingSent();
         $deleted = User::withTrashed()->findOrFail($user->id);
         $this->assertFalse($deleted->restore());

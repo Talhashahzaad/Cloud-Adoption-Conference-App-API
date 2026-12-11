@@ -6,10 +6,13 @@ Use the configured API base URL ending in `/api`. For JSON requests send `Accept
 
 - `GET /api/me` returns the current account. For attendees, `data.photo_url` is an absolute URL when a photo exists and `null` otherwise.
 - `PUT /api/profile` continues to accept JSON for text edits. Required fields are `name`, `phone`, `company_name`, `designation`, `city`, and `state`. Optional fields are `area_of_interest`, `linkedin_url`, and `remarks`. Omit an optional field to keep its value, or send null to clear it. Account email, role, and status are not editable through this endpoint.
-- Upload a photo through the same update route by sending a multipart `POST /api/profile` with `_method=PUT`, the six required text fields, and a `photo` file part. Let the HTTP client set the multipart boundary. Photos are attendee-only and must be JPEG, PNG, or WebP, at most 2 MiB and 4096 × 4096 pixels. A valid upload replaces the previous photo. File validation failures return `422` under `errors.photo`.
+- Upload a photo through the same update route by sending a multipart `POST /api/profile` with `_method=PUT`, the six required text fields, and an optional `photo` file part. Let the HTTP client set the multipart boundary. Photos are attendee-only. The file must decode as a JPEG, PNG, or static WebP, be at most 2 MiB (2,097,152 bytes), and be at most 4096 pixels wide and 4096 pixels high. Laravel checks the file MIME type, dimensions, and decodability. Unsupported, oversized, invalid, and corrupted files rejected by Laravel return `422` under `errors.photo`, with the previous photo and profile intact.
 - `GET /api/profile/photo` returns the caller's photo as image bytes. Send the same bearer token on the image request. The endpoint takes no user ID. It returns `404` when there is no photo and uses private, no-store caching.
 - `GET /api/attendees/{registration}/photo` serves the same private image for a viewer who has attendee-detail access. Use the **registration ID**, not a user ID. An attendee can view approved attendees in their accessible conference. Admin and Super Admin use their existing attendee-detail access across conferences. Send the bearer token with the image request, including for bookmark thumbnails. Guests receive `401`. Missing photos, deleted accounts, and inaccessible registrations return `404`.
 - Read `user.photo_url` in attendee list rows, attendee detail, and administrative attendee or registration responses. Read `attendee.photo_url` in bookmark rows. Use a placeholder for `null`. These fields contain HTTP URLs without tokens; pass the token in the image request header.
+- A successful upload replaces the private file at `storage/app/private/profile-photos/{userId}.image` on the configured `local` disk. Omission or `photo: null` leaves the photo in place. Successful `DELETE /api/me` removes it. The API has no standalone remove-photo endpoint.
+
+React Native owns camera capture, gallery selection, HEIC/HEIF conversion to a supported format, orientation correction, resizing, and compression. Send the actual generated filename and MIME type. Laravel does not convert or resize images.
 
 React Native upload example:
 
@@ -85,7 +88,22 @@ The unique constraint on `users.email` still includes soft-deleted rows. Re-regi
 | TC-30 | Bearer `PUT /api/change-password` with `current_password`, `password`, and `password_confirmation` | Add the missing Settings action and surface validation errors. |
 | TC-11–12, TC-32 | Staff `POST /api/admin/conferences` and `PUT /api/admin/conferences/{conference}`. Super Admin only `POST /api/admin/admins`. | Enable conference controls for both staff roles, Admin creation only for Super Admin. Conference fields are `title`, `conference_date`, `venue_name`, `venue_address`, `venue_city`, `venue_state`, `active_start_date`, `active_end_date`, `google_map_url`, and `status`. Admin creation requires `name`, `email`, `phone`, `company_name`, `designation`, `city`, `state`, `area_of_interest`, `password`, and `password_confirmation`; `linkedin_url` and `remarks` are optional. |
 
-The TC-26 tab highlight and TC-37 accessibility checks remain app work. Confirm the date picker feedback and any multi-event enrollment requirement separately.
+The TC-26 tab highlight and TC-37 accessibility checks remain app work. Build native date pickers in React Native and send date-only calendar fields as `YYYY-MM-DD` without shifting the chosen date through a device timezone conversion. Confirm which screen needs the picker and any multi-event enrollment requirement separately.
+
+## Production deployment prerequisites and commands
+
+Run only after the release blockers below are resolved. From the approved release checkout, verify the configured database target, back it up, and keep the new code out of traffic until `users.deleted_at` is present. In a multi-instance release, run the migration once on the designated deployment instance.
+
+```sh
+composer install --no-dev --prefer-dist --optimize-autoloader
+php artisan config:cache
+php artisan migrate:status
+php artisan migrate --force
+php artisan route:cache
+php artisan queue:restart
+```
+
+Use the existing deploy process for switching traffic and restarting PHP workers as needed. The only new schema prerequisite in this handoff is the existing additive `2026_12_11_000000_add_deleted_at_to_users_table` migration. There is no new migration for photo validation. For PHP-FPM, verify Fileinfo and GD are enabled and GD supports JPEG, PNG, and WebP. Verify the memory budget for decoding a 4096 × 4096 raster, and set proxy and PHP body/upload limits to accommodate both photo multipart overhead and the existing 10 MiB ticket import. Requests rejected by the proxy or PHP body-size guard can return `413` before Laravel's field validation runs. Confirm writable private storage and the configured public HTTPS application host for absolute photo and verification URLs.
 
 ## Release blockers and deployment checks
 

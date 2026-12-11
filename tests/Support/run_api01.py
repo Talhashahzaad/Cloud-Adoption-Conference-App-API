@@ -235,13 +235,18 @@ def execute_http(folder, manual=False, registration=False, verification=False):
                 print(f'{count - initial_count} targeted UAT HTTP checks passed')
 
                 initial_count = count
-                photo = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jhFUAAAAASUVORK5CYII=')
+                photo = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAAC0lEQVQImWNgQAYAAA4AAbGa6gYAAAAASUVORK5CYII=')
                 value, _ = request('POST', '/profile', 200, attendee_token,
                                    form=dict(fields, _method='PUT', photo=('photo.png', photo)))
                 assert value['data']['photo_url'] == f'http://{HOST}:{PORT}/api/profile/photo'
                 image, response = request('GET', '/profile/photo', 200, attendee_token)
                 assert image == photo and response.getheader('Content-Type') == 'image/png'
                 assert 'no-store' in response.getheader('Cache-Control')
+                value, _ = request('POST', '/profile', 422, attendee_token,
+                                   form=dict(fields, _method='PUT', photo=('truncated.png', photo[:33])))
+                assert value['errors']['photo'] == ['The photo must be a readable JPEG, PNG, or WebP image.']
+                image, _ = request('GET', '/profile/photo', 200, attendee_token)
+                assert image == photo
                 request('GET', '/profile/photo', 404, tokens['user'])
                 photo_path = f'/attendees/{registration_id}/photo'
                 request('GET', photo_path, 401)
