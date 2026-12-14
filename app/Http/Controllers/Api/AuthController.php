@@ -107,6 +107,21 @@ class AuthController extends Controller
 
         try {
 
+            // Serialize claims on the unique ticket row, independently of email collation.
+            $claimed = Ticket::query()->lockForUpdate()->find($ticket->id);
+            if (!$claimed || $claimed->status !== 'unused'
+                || $claimed->ticket_reference !== $ticket->ticket_reference
+                || $claimed->conference_id !== $ticket->conference_id
+                || $claimed->ticket_holder_email !== $ticket->ticket_holder_email) {
+                DB::rollBack();
+
+                return response()->json([
+                    'success' => false,
+                    'message' => 'This ticket is no longer available.',
+                ], 422);
+            }
+            $ticket = $claimed;
+
             // Create User
             $user = User::create([
                 'role_id' => $userRole->id,
@@ -252,22 +267,20 @@ class AuthController extends Controller
         ForgotPasswordRequest $request
     ): JsonResponse {
 
-        $status = Password::sendResetLink(
-            $request->only('email')
-        );
-
-        if ($status !== Password::RESET_LINK_SENT) {
-
-            return response()->json([
-                'success' => false,
-                'message' => __($status),
-            ], 422);
-
+        try {
+            // The broker also throttles token creation. Neither its status nor a
+            // transport exception should disclose whether this address exists.
+            Password::sendResetLink([
+                'email' => $request->validated('email'),
+                'status' => 'approved',
+            ]);
+        } catch (\Throwable) {
+            \Illuminate\Support\Facades\Log::warning('Password reset delivery unavailable.');
         }
 
         return response()->json([
             'success' => true,
-            'message' => 'Password reset link sent successfully.',
+            'message' => 'If the account is eligible, a password reset link will be sent.',
         ]);
     }
 

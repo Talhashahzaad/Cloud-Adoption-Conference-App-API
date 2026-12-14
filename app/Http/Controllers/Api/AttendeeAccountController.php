@@ -24,6 +24,33 @@ final class AttendeeAccountController extends Controller
         return $photo->response($contents);
     }
 
+    public function removePhoto(Request $request, ProfilePhoto $photo): JsonResponse
+    {
+        $userId = $request->user()->id;
+        abort_unless($request->bearerToken() && $request->user()->currentAccessToken() instanceof PersonalAccessToken, 401);
+        if ($request->all() !== []) {
+            return response()->json(['success' => false, 'message' => 'No parameters are accepted.'], 422);
+        }
+
+        try {
+            return DB::transaction(function () use ($userId, $photo) {
+                $user = User::query()->lockForUpdate()->find($userId);
+                if (!$user || $user->role?->name !== 'User' || $user->status !== 'approved' || !$user->hasVerifiedEmail()) {
+                    return response()->json(['success' => false, 'message' => 'Forbidden.'], 403);
+                }
+                if ($photo->exists($userId)) {
+                    $photo->remove($userId);
+                }
+
+                return response()->json(['success' => true, 'data' => ['photo_url' => null]]);
+            });
+        } catch (Throwable) {
+            Log::error('Profile photo removal failed.');
+
+            return response()->json(['success' => false, 'message' => 'Unable to remove profile photo.'], 500);
+        }
+    }
+
     public function destroy(Request $request, ProfilePhoto $photo): JsonResponse
     {
         $userId = $request->user()->id;

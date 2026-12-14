@@ -210,8 +210,8 @@ final class AttendeeAccountTest extends TestCase
         Auth::forgetGuards();
         $this->withToken($otherAccess->plainTextToken)->getJson('/api/me')->assertOk()->assertJsonPath('data.id', $other->id);
         $this->postJson('/api/login', ['email' => $user->email, 'password' => Api01::PASSWORD])->assertUnauthorized();
-        $this->postJson('/api/forgot-password', ['email' => $user->email])->assertUnprocessable()
-            ->assertJsonValidationErrors('email');
+        $this->postJson('/api/forgot-password', ['email' => $user->email])->assertOk()->assertJsonPath('success', true);
+        $this->assertDatabaseMissing('password_reset_tokens', ['email' => $user->email]);
         $this->postJson('/api/reset-password', [
             'email' => $user->email, 'token' => $resetToken,
             'password' => 'Synthetic-New-Password1!', 'password_confirmation' => 'Synthetic-New-Password1!',
@@ -302,6 +302,108 @@ final class AttendeeAccountTest extends TestCase
 
         $this->deleteJson('/api/me', ['current_password' => Api01::PASSWORD])->assertUnauthorized();
         $this->assertDatabaseHas('users', ['id' => $user->id]);
+    }
+
+    public function test_partial_and_damaged_uploads_leave_only_the_original_file(): void
+    {
+        $user = Api01::user('User');
+        $original = UploadedFile::fake()->image('ok.png', 12, 12)->get();
+        app(ProfilePhoto::class)->replace($user->id, $original);
+        $webp = UploadedFile::fake()->image('ok.webp', 16, 16)->get();
+        $jpeg = file_get_contents(__DIR__.'/../Fixtures/truncated-100.jpg');
+        $this->assertSame(256, getimagesizefromstring($jpeg)[0]);
+        $this->bearer($user);
+        foreach ([
+            'partial.jpg' => $jpeg,
+            'partial.png' => substr($original, 0, -4),
+            'crc.png' => substr_replace($original, "\0\0\0\0", -4),
+            'partial.webp' => substr($webp, 0, -4),
+            'corrupt.webp' => substr_replace($webp, 'FAIL', 12, 4),
+        ] as $name => $bytes) {
+            $file = UploadedFile::fake()->createWithContent($name, $bytes);
+            $this->post('/api/profile', $this->profile($file), ['Accept' => 'application/json'])
+                ->assertUnprocessable()->assertJsonValidationErrors('photo');
+            $this->assertSame($original, $this->get('/api/profile/photo')->assertOk()->getContent());
+            $this->assertSame('Synthetic User', $user->fresh()->name);
+            $this->assertSame(["profile-photos/{$user->id}.image"], Storage::disk('local')->allFiles());
+        }
+    }
+
+    public function test_removal_is_attendee_owned_idempotent_and_clears_directory_links(): void
+    {
+        $owner = Api01::user('User');
+        $other = Api01::user('User', ['email' => 'viewer@example.test']);
+        $conference = Api01::conference();
+        $row = $this->registration($owner, $conference->id, 'OWN');
+        $this->registration($other, $conference->id, 'OTHER');
+        $bytes = UploadedFile::fake()->image('valid.png')->get();
+        $photos = app(ProfilePhoto::class);
+        $photos->replace($owner->id, $bytes);
+        $photos->replace($other->id, $bytes);
+        $path = '/api/profile/photo';
+        $this->deleteJson($path)->assertUnauthorized();
+        foreach (['Admin', 'Super Admin'] as $role) {
+            $this->bearer(Api01::user($role))->deleteJson($path)->assertForbidden();
+        }
+        $blocked = Api01::user('User', ['email' => 'blocked@example.test', 'status' => 'rejected']);
+        $this->bearer($blocked)->deleteJson($path)->assertForbidden();
+        $this->bearer($other)->postJson('/api/bookmarks/'.$row->id)->assertCreated();
+        $detail = '/api/my-conference/attendees/'.$row->id;
+        $url = route('attendee.photo', ['registration' => $row->id]);
+        $this->getJson($detail)->assertOk()->assertJsonPath('data.user.photo_url', $url);
+        $before = $owner->fresh()->getAttributes();
+        $this->bearer($owner)->deleteJson($path, ['user_id' => $other->id])->assertUnprocessable();
+        $this->deleteJson($path.'?path=other')->assertUnprocessable();
+        $this->assertSame($bytes, $photos->read($owner->id));
+        for ($i = 0; $i < 2; $i++) {
+            $this->deleteJson($path)->assertOk()->assertExactJson(['success' => true, 'data' => ['photo_url' => null]]);
+        }
+        $this->assertSame($before, $owner->fresh()->getAttributes());
+        $this->assertSame($bytes, $photos->read($other->id));
+        $this->getJson('/api/me')->assertOk()->assertJsonPath('data.photo_url', null);
+        $this->getJson($path)->assertNotFound();
+        $this->bearer($other)->getJson($url)->assertNotFound();
+        $this->getJson($detail)->assertOk()->assertJsonPath('data.user.photo_url', null);
+        $this->getJson('/api/bookmarks')->assertOk()->assertJsonPath('data.0.attendee.photo_url', null);
+    }
+
+    public function test_photo_removal_storage_failure_is_sanitized(): void
+    {
+        $user = Api01::user('User');
+        $disk = Mockery::mock(\Illuminate\Filesystem\FilesystemAdapter::class);
+        $key = "profile-photos/{$user->id}.image";
+        $disk->shouldReceive('exists')->with($key)->once()->andReturnTrue();
+        $disk->shouldReceive('delete')->with($key)->once()->andReturnFalse();
+        Storage::shouldReceive('disk')->with('local')->twice()->andReturn($disk);
+        $this->bearer($user)->deleteJson('/api/profile/photo')->assertInternalServerError()
+            ->assertExactJson(['success' => false, 'message' => 'Unable to remove profile photo.']);
+        $this->assertNotSoftDeleted($user);
+    }
+
+    public function test_password_reset_public_response_and_delivery(): void
+    {
+        $user = Api01::user('User');
+        $blocked = Api01::user('User', ['email' => 'inactive@example.test', 'status' => 'rejected']);
+        $deleted = Api01::user('User', ['email' => 'deleted@example.test']);
+        $deleted->delete();
+        $path = '/api/forgot-password';
+        $this->postJson($path, ['email' => 'bad'])->assertUnprocessable()->assertJsonValidationErrors('email');
+        foreach ([$user->email, 'missing@example.test', $blocked->email, $deleted->email, $user->email] as $email) {
+            $this->postJson($path, compact('email'))->assertOk()->assertExactJson([
+                'success' => true, 'message' => 'If the account is eligible, a password reset link will be sent.',
+            ]);
+        }
+        Notification::assertSentToTimes($user, \Illuminate\Auth\Notifications\ResetPassword::class, 1);
+        Notification::assertCount(1);
+        $this->assertDatabaseCount('password_reset_tokens', 1);
+        $this->postJson($path, ['email' => 'missing@example.test'])->assertStatus(429);
+    }
+
+    public function test_reset_transport_errors_are_not_public(): void
+    {
+        Password::shouldReceive('sendResetLink')->once()->andThrow(new \RuntimeException('private transport error'));
+        $this->postJson('/api/forgot-password', ['email' => 'fixture@example.test'])->assertOk()
+            ->assertExactJson(['success' => true, 'message' => 'If the account is eligible, a password reset link will be sent.']);
     }
 
     private function bearer(User $user): self

@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests;
 
+use App\Services\PhotoIntegrity;
 use Closure;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
@@ -89,22 +90,7 @@ class UpdateProfileRequest extends FormRequest
                 'mimes:jpg,jpeg,png,webp',
                 'dimensions:max_width=4096,max_height=4096',
                 function (string $attribute, UploadedFile $file, Closure $fail): void {
-                    $contents = $file->get();
-                    $warning = false;
-                    set_error_handler(static function () use (&$warning): bool {
-                        $warning = true;
-
-                        return true;
-                    }, E_WARNING);
-
-                    try {
-                        // Headers may still report valid dimensions for truncated images.
-                        $image = imagecreatefromstring($contents);
-                    } finally {
-                        restore_error_handler();
-                    }
-
-                    if ($image === false || $warning) {
+                    if (!PhotoIntegrity::valid($file->get())) {
                         $fail('The photo must be a readable JPEG, PNG, or WebP image.');
                     }
                 },

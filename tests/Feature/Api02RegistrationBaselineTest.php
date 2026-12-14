@@ -285,6 +285,27 @@ final class Api02RegistrationBaselineTest extends TestCase
         $this->assertUnchanged($before);
     }
 
+    public function test_a_ticket_claimed_after_initial_read_cannot_be_reused(): void
+    {
+        $winner = Api01::user('User', ['email' => 'winner@example.test']);
+        $firstRead = true;
+        Ticket::retrieved(function (Ticket $ticket) use (&$firstRead, $winner) {
+            if ($firstRead && $ticket->id === $this->ticket->id) {
+                $firstRead = false;
+                Ticket::whereKey($ticket->id)->update([
+                    'status' => 'used', 'used_by_user_id' => $winner->id, 'used_at' => now(),
+                ]);
+            }
+        });
+
+        $this->postJson('/api/register', $this->payload())->assertUnprocessable()
+            ->assertJsonPath('message', 'This ticket is no longer available.');
+        $this->assertDatabaseMissing('users', ['email' => self::EMAIL]);
+        $this->assertDatabaseCount('registrations', 0);
+        $this->assertSame($winner->id, $this->ticket->fresh()->used_by_user_id);
+        Notification::assertNothingSent();
+    }
+
     private function payload(array $overrides = []): array
     {
         return array_replace([

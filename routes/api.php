@@ -31,7 +31,8 @@ use App\Http\Controllers\Api\UserAttendeeController;
 
 Route::post('/register', [AuthController::class, 'register']);
 Route::post('/login', [AuthController::class, 'login'])->name('login');
-Route::post('/forgot-password', [AuthController::class, 'forgotPassword']);
+Route::post('/forgot-password', [AuthController::class, 'forgotPassword'])
+    ->middleware('throttle:6,1,forgot-password:');
 Route::get('/reset-password/{token}', function (Request $request, string $token) {
     return response()->json([
         'token' => $token,
@@ -86,6 +87,8 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/me', [AuthController::class, 'me']);
     Route::delete('/me', [AttendeeAccountController::class, 'destroy'])->middleware('role:User');
     Route::put('/profile', [AuthController::class, 'updateProfile']);
+    Route::delete('/profile/photo', [AttendeeAccountController::class, 'removePhoto'])
+        ->middleware('role:User');
     Route::get('/profile/photo', [AttendeeAccountController::class, 'photo'])
         ->middleware('role:User')->name('profile.photo');
     Route::put('/change-password', [AuthController::class, 'changePassword']);

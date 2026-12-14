@@ -10,7 +10,7 @@ Use the configured API base URL ending in `/api`. For JSON requests send `Accept
 - `GET /api/profile/photo` returns the caller's photo as image bytes. Send the same bearer token on the image request. The endpoint takes no user ID. It returns `404` when there is no photo and uses private, no-store caching.
 - `GET /api/attendees/{registration}/photo` serves the same private image for a viewer who has attendee-detail access. Use the **registration ID**, not a user ID. An attendee can view approved attendees in their accessible conference. Admin and Super Admin use their existing attendee-detail access across conferences. Send the bearer token with the image request, including for bookmark thumbnails. Guests receive `401`. Missing photos, deleted accounts, and inaccessible registrations return `404`.
 - Read `user.photo_url` in attendee list rows, attendee detail, and administrative attendee or registration responses. Read `attendee.photo_url` in bookmark rows. Use a placeholder for `null`. These fields contain HTTP URLs without tokens; pass the token in the image request header.
-- A successful upload replaces the private file at `storage/app/private/profile-photos/{userId}.image` on the configured `local` disk. Omission or `photo: null` leaves the photo in place. Successful `DELETE /api/me` removes it. The API has no standalone remove-photo endpoint.
+- A successful upload replaces the private file at `storage/app/private/profile-photos/{userId}.image` on the configured `local` disk. Omission or `photo: null` leaves the photo in place. Successful `DELETE /api/me` removes it. To remove only the photo use the DELETE route below.
 
 React Native owns camera capture, gallery selection, HEIC/HEIF conversion to a supported format, orientation correction, resizing, and compression. Send the actual generated filename and MIME type. Laravel does not convert or resize images.
 
@@ -45,6 +45,19 @@ Supply a filename and MIME type for the actual selected format. On success, upda
 ```
 
 Replace the app's “Profile update service is not configured” path with the existing profile request.
+
+### Remove the current attendee photo
+
+Send `DELETE /api/profile/photo` with a persisted Sanctum bearer token and `Accept: application/json`. Send no body or query parameters. Requires a verified, approved User. The server derives ownership from the token and serializes removal with uploads and account deletion. Deleting an absent photo succeeds. No profile fields, registrations or account credentials change.
+
+HTTP 200 returns `{"success":true,"data":{"photo_url":null}}`. Clear the local preview, set photo_url to null, invalidate avatar caches and refresh affected directory and bookmark rows. GET /api/me and accessible attendee resources now return null photo_url. Both private photo routes return 404 until a new upload.
+
+- 401 for missing or invalid bearer authentication, 403 for staff or ineligible accounts, 422 for supplied parameters.
+- 500 returns `{"success":false,"message":"Unable to remove profile photo."}` on storage failure. Keep the displayed state until confirmed. After failures or uncertain delivery, reload /api/me before retrying. Filesystem changes cannot be rolled back by a DB transaction.
+
+### Password reset request
+
+POST /api/forgot-password with JSON email. Every syntactically valid address within the request limit receives HTTP 200 and `{"success":true,"message":"If the account is eligible, a password reset link will be sent."}`. Do not infer account existence or mail delivery. Only approved, non-deleted accounts are sent links. Missing or invalid email returns 422. Six requests per minute per IP on this route, then 429. Respect Retry-After. The broker's per-account cooldown does not alter the public response. Delivery remains synchronous and timing can vary.
 
 ## Attendee account deletion · TC-31
 
@@ -107,7 +120,7 @@ Use the existing deploy process for switching traffic and restarting PHP workers
 
 ## Release blockers and deployment checks
 
-- **A04, concurrent ticket consumption.** Availability checks for registration precede the transaction, and the ticket update does not lock or conditionally claim the row. Verify simultaneous claims on an isolated instance matching the deployment database engine, collation, and isolation level. Require a reviewed resolution or explicit risk acceptance before production release.
+- **A04, concurrent ticket consumption.** Registration now locks and rechecks the ticket inside the transaction before creating the account. A competing claim returns 422. Refresh availability and do not automatically resubmit. Disposable MySQL 8.4 tests covered default and case-sensitive email uniqueness. Confirm transactional storage and deployed schema parity before release. No new migration.
 - **Deployment database compatibility.** Verify deployed column definitions, case handling and concurrent imports. Apply the additive `users.deleted_at` migration before running the new application code. Check deployment support for the soft-delete scope, unchanged unique email constraint, and existing foreign keys. The migration refuses to drop `deleted_at` while deleted accounts exist. The test suite verified the migration on SQLite. Check configured reset-token and session tables if deployment overrides them.
 - **Private profile storage.** Verify that the configured local disk is private, writable, persistent, and shared by all serving instances if there is more than one. Confirm proxy and PHP limits accept the multipart upload. File removal errors roll back deletion. The app keeps the photo bytes in memory to compensate if the database commit fails after file removal. Process loss at that point still requires operational recovery.
 - **Email and mobile integration.** Verify real delivery and signed links on the deployed host and mobile email client, and retest the TestFlight multipart upload. The local harness used in-memory mail or fakes.
